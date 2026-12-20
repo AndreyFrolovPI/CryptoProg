@@ -24,13 +24,15 @@ const size_t KEY_SIZE = 32;
 const size_t TAG_SIZE = CryptoPP::SHA256::DIGESTSIZE;
 const unsigned int ITERATIONS = 220000;
 
-string readPassword()
+string readPassword(bool encrypt)
 {
     string password;
     if (isatty(STDIN_FILENO)) {
-        char* line = getpass("Введите пароль: ");
-        if (line != nullptr)
-            password = line;
+        const char* prompt = encrypt ? "Задайте пароль: " : "Введите пароль от файла: ";
+        char* line = getpass(prompt);
+        if (line == nullptr)
+            throw std::runtime_error("Ошибка при вводе пароля.");
+        password = line;
     } else {
         std::getline(std::cin, password);
     }
@@ -112,23 +114,58 @@ void saveFile(const char* path, const string& data)
     }
 }
 
-int main(int argc, char* argv[])
+void processFile(bool encrypt, const string& source, const string& target)
 {
-    string mode = argc > 1 ? argv[1] : "";
-    if (argc != 4 || (mode != "enc" && mode != "dec")) {
-        std::cout << "Использование: ./cipher enc|dec <входной файл> <новый файл>\n"
-                  << "enc — зашифровать, dec — расшифровать.\n";
-        return argc == 1 || mode == "--help" ? 0 : 1;
+    struct stat info;
+    if (stat(source.c_str(), &info) != 0 || !S_ISREG(info.st_mode)
+        || access(source.c_str(), R_OK) != 0)
+        throw std::runtime_error("Файл недоступен для чтения: " + source);
+    if (target.empty())
+        throw std::runtime_error("Укажите имя нового файла.");
+    if (access(target.c_str(), F_OK) == 0)
+        throw std::runtime_error("Файл уже существует: " + target);
+
+    string data;
+    CryptoPP::FileSource input(source.c_str(), true, new CryptoPP::StringSink(data));
+    string password = readPassword(encrypt);
+    string result = encrypt ? encryptFile(data, password) : decryptFile(data, password);
+    saveFile(target.c_str(), result);
+    std::cout << (encrypt ? "Зашифрованная копия создана: " : "Файл восстановлен: ")
+              << target << '\n';
+}
+
+void runMenu()
+{
+    std::cout << "Шифрование\n"
+              << "  1. Зашифровать\n"
+              << "  2. Расшифровать\n";
+
+    string mode, source, target;
+    while (true) {
+        std::cout << "Номер действия: ";
+        if (!std::getline(std::cin, mode))
+            throw std::runtime_error("Действие не выбрано.");
+        if (mode == "1" || mode == "2")
+            break;
+        std::cerr << "Такого пункта нет. Введите 1 или 2.\n";
     }
+
+    bool encrypt = (mode == "1");
+    std::cout << (encrypt ? "Имя файла для шифрования: " : "Имя зашифрованного файла: ");
+    if (!std::getline(std::cin, source) || source.empty())
+        throw std::runtime_error("Укажите имя файла.");
+
+    std::cout << (encrypt ? "Имя зашифрованной копии: " : "Имя восстановленного файла: ");
+    if (!std::getline(std::cin, target))
+        throw std::runtime_error("Не удалось прочитать имя файла.");
+
+    processFile(encrypt, source, target);
+}
+
+int main()
+{
     try {
-        string data;
-        CryptoPP::FileSource input(argv[2], true, new CryptoPP::StringSink(data));
-        string password = readPassword();
-        string result = mode == "enc" ? encryptFile(data, password)
-                                      : decryptFile(data, password);
-        saveFile(argv[3], result);
-        std::cout << (mode == "enc" ? "Файл зашифрован: " : "Файл расшифрован: ")
-                  << argv[3] << '\n';
+        runMenu();
     } catch (const std::exception& e) {
         std::cerr << "Ошибка: " << e.what() << '\n';
         return 1;
